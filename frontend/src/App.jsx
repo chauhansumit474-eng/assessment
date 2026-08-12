@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import axios from 'axios'
 import Graph from './Graph'
 
-const API = import.meta.env.VITE_API || 'http://localhost:4000'
+const API = import.meta.env.VITE_API || 'https://assessment-svq2.vercel.app'
 
 function toTitleKey(value) {
   return (value || '').toLowerCase()
