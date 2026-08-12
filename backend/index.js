@@ -126,6 +126,138 @@ app.get('/recommendations/:name', async (req, res) => {
   }
 });
 
+app.get('/recommendations/:name/paths', async (req, res) => {
+  if (!driver) return res.status(503).json({ error: 'DB not configured' });
+  const session = driver.session();
+  try {
+    const name = req.params.name;
+    const limit = parseLimit(req.query.limit, 12, 30);
+    const result = await session.run(
+      `MATCH (p:Person {name:$name})
+       OPTIONAL MATCH (p)-[:RATED]->(seen:Movie)
+       WITH p, collect(DISTINCT seen) as seenMovies
+       MATCH (p)-[pr:RATED]->(shared:Movie)<-[sr:RATED]-(other:Person)
+       WHERE other.name <> $name
+       WITH p, seenMovies, other, collect(DISTINCT shared.title) as bridgeMovies,
+            max(sr.score) as sharedMovieScore
+       MATCH (other)-[rr:RATED]->(rec:Movie)
+       WHERE NOT rec IN seenMovies
+       RETURN coalesce(bridgeMovies[0], 'Shared taste') as sharedMovie,
+              other.name as similarPerson,
+              rec.title as recommendation,
+              rec.year as recommendationYear,
+              rr.score as recommendationScore,
+              sharedMovieScore as sharedMovieScore,
+              bridgeMovies
+       ORDER BY recommendationScore DESC, sharedMovieScore DESC, similarPerson ASC, recommendation ASC
+       LIMIT $limit`,
+      { name, limit }
+    );
+
+    const paths = result.records.map((record) => ({
+      sharedMovie: record.get('sharedMovie'),
+      similarPerson: record.get('similarPerson'),
+      recommendation: record.get('recommendation'),
+      recommendationYear: unbox(record.get('recommendationYear')),
+      recommendationScore: unbox(record.get('recommendationScore')),
+      sharedMovieScore: unbox(record.get('sharedMovieScore')),
+      bridgeMovies: unbox(record.get('bridgeMovies'))
+    }));
+
+    res.json(paths);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  } finally {
+    await session.close();
+  }
+});
+
+app.get('/movies/top', async (req, res) => {
+  if (!driver) return res.status(503).json({ error: 'DB not configured' });
+  const session = driver.session();
+  try {
+    const limit = parseLimit(req.query.limit, 6, 12);
+    const result = await session.run(
+      `MATCH (p:Person)-[r:RATED]->(m:Movie)
+       WITH m, avg(r.score) as avgScore, count(r) as watcherCount, collect(p.name) as watchers
+       RETURN m.title as title, m.year as year, round(avgScore * 10) / 10.0 as avgScore,
+              watcherCount, watchers
+       ORDER BY avgScore DESC, watcherCount DESC, title ASC
+       LIMIT $limit`,
+      { limit }
+    );
+
+    const movies = result.records.map((record) => ({
+      title: record.get('title'),
+      year: unbox(record.get('year')),
+      avgScore: unbox(record.get('avgScore')),
+      watcherCount: unbox(record.get('watcherCount')),
+      watchers: unbox(record.get('watchers'))
+    }));
+
+    res.json(movies);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  } finally {
+    await session.close();
+  }
+});
+
+app.get('/overview', async (req, res) => {
+  if (!driver) return res.status(503).json({ error: 'DB not configured' });
+  const session = driver.session();
+  try {
+    const countsResult = await session.run(
+      `MATCH (p:Person)
+       OPTIONAL MATCH (p)-[r:RATED]->(:Movie)
+       RETURN count(DISTINCT p) as peopleCount, count(r) as ratingsCount`
+    );
+
+    const pathsResult = await session.run(
+      `MATCH (p:Person)-[:RATED]->(:Movie)<-[:RATED]-(other:Person)-[:RATED]->(rec:Movie)
+       WHERE p.name <> other.name
+         AND NOT (p)-[:RATED]->(rec)
+       RETURN count(*) as pathCount`
+    );
+
+    const suggestionResult = await session.run(
+      `MATCH (candidate:Person)
+       OPTIONAL MATCH (candidate)-[:RATED]->(seen:Movie)
+       WITH candidate, collect(DISTINCT seen) as seenMovies
+       MATCH (candidate)-[:RATED]->(:Movie)<-[:RATED]-(other:Person)-[:RATED]->(rec:Movie)
+       WHERE NOT rec IN seenMovies
+       WITH candidate, rec, count(DISTINCT other) as score
+       ORDER BY score DESC, rec.title ASC
+       WITH candidate, collect({title: rec.title, score: score})[0] as best
+       WHERE best IS NOT NULL
+       RETURN candidate.name as person, best.title as title, best.score as score
+       ORDER BY score DESC, person ASC
+       LIMIT 1`
+    );
+
+    const counts = countsResult.records[0];
+    const paths = pathsResult.records[0];
+    const suggestion = suggestionResult.records[0];
+
+    res.json({
+      peopleCount: counts ? unbox(counts.get('peopleCount')) : 0,
+      ratingsCount: counts ? unbox(counts.get('ratingsCount')) : 0,
+      pathCount: paths ? unbox(paths.get('pathCount')) : 0,
+      topSuggestion: suggestion
+        ? {
+            person: suggestion.get('person'),
+            title: suggestion.get('title'),
+            score: unbox(suggestion.get('score'))
+          }
+        : null
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  } finally {
+    await session.close();
+  }
+});
+
 app.get('/graph', async (req, res) => {
   if (!driver) return res.status(503).json({ error: 'DB not configured' });
   const session = driver.session();
